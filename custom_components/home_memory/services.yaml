@@ -52,3 +52,50 @@ restore:
       example: pool
       selector:
         text:
+
+list_docs:
+
+search_docs:
+  fields:
+    query:
+      required: true
+      example: "Fehlerspeicher löschen"
+      selector:
+        text:
+    doc:
+      required: false
+      example: Biblock
+      selector:
+        text:
+    limit:
+      required: false
+      default: 5
+      selector:
+        number:
+          min: 1
+          max: 15
+          mode: box
+
+read_doc:
+  fields:
+    doc:
+      required: true
+      example: "Weishaupt Biblock WBB 12-20 Innengeraet"
+      selector:
+        text:
+    page_from:
+      required: true
+      example: 12
+      selector:
+        number:
+          min: 1
+          max: 10000
+          mode: box
+    page_to:
+      required: false
+      example: 14
+      selector:
+        number:
+          min: 1
+          max: 10000
+          mode: box

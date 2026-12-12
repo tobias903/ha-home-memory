@@ -29,9 +29,27 @@ Home Assistant knows your entities, areas and automations. It does not know *why
 
 All actions optionally return the topic key.
 
+## Manuals (PDF search)
+
+Put PDF manuals into `/config/anleitungen/` (subfolders are fine). Name each file after the device, for example `Weishaupt Biblock WBB 12-20 Innengeraet.pdf`: the file name is what assistants see first, and words from it count when searching.
+
+| Action | Fields | Returns |
+|---|---|---|
+| `home_memory.list_docs` | – | Every PDF with `name`, `pages`, `size`, `modified`, `has_text` (and `error` if it cannot be read) |
+| `home_memory.search_docs` | `query`, optional `doc` (part of the file name), `limit` (default 5, max. 15) | Matching pages with `doc`, `page` (PDF page number), `matched_terms` and a `snippet` of about 600 characters |
+| `home_memory.read_doc` | `doc`, `page_from`, optional `page_to` (max. 5 pages) | The text of these pages, plus `next_page` if the document goes on |
+
+These actions only return data (call them with response, e.g. from an MCP server or *Developer tools → Actions*).
+
+- **Search:** case does not matter, umlauts and their spelled-out forms are equal (`Störung` = `Stoerung`, `ß` = `ss`), parts of words match (`speicher` finds `Fehlerspeicher`). Pages containing all words come first.
+- **Text only:** the text is extracted with `pypdf`. Scanned PDFs without a text layer are listed with `has_text: false` and skipped by the search; there is no OCR. Encrypted or broken PDFs are reported per file and never stop a search.
+- **Cache:** the extracted text is kept in `.storage/home_memory_docs`, keyed by path, modification time and size, so each file is read only once. It never goes into entity attributes or the recorder database. Changed files are read again, deleted ones are dropped.
+- **Limits:** one response holds at most about 15,000 characters; when something is left out, the response says `truncated: true`.
+- **Safety:** only files inside `/config/anleitungen/` are read. Paths with `..`, absolute paths and symlinks pointing outside the folder are refused.
+
 ## Use with AI assistants
 
-- **Any MCP server that can read states and call actions** (for example the community *MCP Server* integration): read `sensor.home_memory`, then the topic sensor you need; write with the actions above.
+- **Any MCP server that can read states and call actions** (for example the community *MCP Server* integration): read `sensor.home_memory`, then the topic sensor you need; write with the actions above. Manuals are read with `home_memory.search_docs` and `home_memory.read_doc`.
 - **Official Model Context Protocol Server / Assist:** Home Memory registers an LLM API named *Home Memory* with the tools `home_memory_list`, `home_memory_read`, `home_memory_write` and `home_memory_append`. Enable it in the MCP server or conversation agent options.
 
 See [docs/AI_GUIDE.md](docs/AI_GUIDE.md) for instructions you can give your assistant.
@@ -40,3 +58,11 @@ See [docs/AI_GUIDE.md](docs/AI_GUIDE.md) for instructions you can give your assi
 
 - One topic holds up to 16,000 characters. Split larger knowledge into several topics.
 - Do not store secrets. The content is visible to everyone who can see the entity.
+- Manuals: up to 5 pages per `read_doc` call, up to 15 hits per search, about 15,000 characters per response.
+
+## Development
+
+```bash
+pip install -r requirements_test.txt
+pytest
+```

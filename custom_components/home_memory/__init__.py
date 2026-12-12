@@ -14,16 +14,27 @@ from homeassistant.helpers.typing import ConfigType
 
 from .const import (
     ATTR_CONTENT,
+    ATTR_DOC,
+    ATTR_LIMIT,
+    ATTR_PAGE_FROM,
+    ATTR_PAGE_TO,
+    ATTR_QUERY,
     ATTR_REFS,
     ATTR_TEXT,
     ATTR_TITLE,
     ATTR_TOPIC,
+    DOCS_SEARCH_LIMIT,
+    DOCS_SEARCH_MAX_LIMIT,
     DOMAIN,
     SERVICE_APPEND,
     SERVICE_DELETE,
+    SERVICE_LIST_DOCS,
+    SERVICE_READ_DOC,
     SERVICE_RESTORE,
+    SERVICE_SEARCH_DOCS,
     SERVICE_SET,
 )
+from .docs import DocLibrary
 from .store import MemoryStore
 
 _LOGGER = logging.getLogger(__name__)
@@ -45,6 +56,25 @@ APPEND_SCHEMA = vol.Schema(
     {vol.Required(ATTR_TOPIC): cv.string, vol.Required(ATTR_TEXT): cv.string}
 )
 TOPIC_SCHEMA = vol.Schema({vol.Required(ATTR_TOPIC): cv.string})
+
+PAGE = vol.All(vol.Coerce(int), vol.Range(min=1))
+LIST_DOCS_SCHEMA = vol.Schema({})
+SEARCH_DOCS_SCHEMA = vol.Schema(
+    {
+        vol.Required(ATTR_QUERY): cv.string,
+        vol.Optional(ATTR_DOC): cv.string,
+        vol.Optional(ATTR_LIMIT, default=DOCS_SEARCH_LIMIT): vol.All(
+            vol.Coerce(int), vol.Clamp(min=1, max=DOCS_SEARCH_MAX_LIMIT)
+        ),
+    }
+)
+READ_DOC_SCHEMA = vol.Schema(
+    {
+        vol.Required(ATTR_DOC): cv.string,
+        vol.Required(ATTR_PAGE_FROM): PAGE,
+        vol.Optional(ATTR_PAGE_TO): PAGE,
+    }
+)
 
 
 def _store(hass: HomeAssistant) -> MemoryStore:
@@ -86,6 +116,31 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     ):
         hass.services.async_register(
             DOMAIN, name, handler, schema=schema, supports_response=SupportsResponse.OPTIONAL
+        )
+
+    # Document search works on files only and does not need the config entry's store.
+    docs = DocLibrary(hass)
+
+    async def handle_list_docs(call: ServiceCall) -> ServiceResponse:
+        return await docs.async_list()
+
+    async def handle_search_docs(call: ServiceCall) -> ServiceResponse:
+        return await docs.async_search(
+            call.data[ATTR_QUERY], call.data.get(ATTR_DOC), call.data[ATTR_LIMIT]
+        )
+
+    async def handle_read_doc(call: ServiceCall) -> ServiceResponse:
+        return await docs.async_read(
+            call.data[ATTR_DOC], call.data[ATTR_PAGE_FROM], call.data.get(ATTR_PAGE_TO)
+        )
+
+    for name, handler, schema in (
+        (SERVICE_LIST_DOCS, handle_list_docs, LIST_DOCS_SCHEMA),
+        (SERVICE_SEARCH_DOCS, handle_search_docs, SEARCH_DOCS_SCHEMA),
+        (SERVICE_READ_DOC, handle_read_doc, READ_DOC_SCHEMA),
+    ):
+        hass.services.async_register(
+            DOMAIN, name, handler, schema=schema, supports_response=SupportsResponse.ONLY
         )
     return True
 

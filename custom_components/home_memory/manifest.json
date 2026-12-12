@@ -8,7 +8,7 @@
   "integration_type": "service",
   "iot_class": "local_push",
   "issue_tracker": "https://github.com/tobias903/ha-home-memory/issues",
-  "requirements": [],
+  "requirements": ["pypdf>=4.0.0"],
   "single_config_entry": true,
-  "version": "0.1.0"
+  "version": "0.2.0"
 }

@@ -19,7 +19,16 @@
     "invalid_topic": { "message": "Der Themenname ist leer oder ungültig." },
     "unknown_topic": { "message": "Das Thema {topic} gibt es nicht." },
     "nothing_to_restore": { "message": "Für das Thema {topic} gibt es keine vorherige Version." },
-    "content_too_long": { "message": "Der Inhalt ist länger als {max} Zeichen. Bitte auf mehrere Themen aufteilen." }
+    "content_too_long": { "message": "Der Inhalt ist länger als {max} Zeichen. Bitte auf mehrere Themen aufteilen." },
+    "invalid_doc": { "message": "{doc} ist kein gültiger Dateiname. Bitte einen Teil eines Namens aus home_memory.list_docs verwenden." },
+    "unknown_doc": { "message": "Kein Dokument passt zu {doc}. home_memory.list_docs zeigt alle Dokumente." },
+    "ambiguous_doc": { "message": "{doc} passt zu mehreren Dokumenten: {candidates}. Bitte genauer angeben." },
+    "doc_unreadable": { "message": "Das Dokument {doc} kann nicht gelesen werden: {error}" },
+    "docs_folder_missing": { "message": "Der Ordner /config/{folder} existiert nicht." },
+    "invalid_query": { "message": "Die Suchanfrage ist leer." },
+    "invalid_page_range": { "message": "page_to darf nicht kleiner als page_from sein." },
+    "page_range_too_large": { "message": "Es können höchstens {max} Seiten auf einmal gelesen werden." },
+    "page_out_of_range": { "message": "Seite {page} gibt es nicht, das Dokument hat {pages} Seiten." }
   },
   "services": {
     "set": {
@@ -52,6 +61,28 @@
       "description": "Tauscht aktuellen und vorherigen Inhalt eines Themas.",
       "fields": {
         "topic": { "name": "Thema", "description": "Themenname." }
+      }
+    },
+    "list_docs": {
+      "name": "Anleitungen auflisten",
+      "description": "Listet die PDF-Anleitungen in /config/anleitungen mit Seitenzahl, Größe, letzter Änderung und ob sie Text enthalten."
+    },
+    "search_docs": {
+      "name": "Anleitungen durchsuchen",
+      "description": "Durchsucht den Text der PDF-Anleitungen und liefert passende Seiten mit Textausschnitt.",
+      "fields": {
+        "query": { "name": "Suchbegriffe", "description": "Gesuchte Wörter. Groß/klein und Umlaute (ä = ae) sind egal; Seiten mit allen Wörtern kommen zuerst." },
+        "doc": { "name": "Dokument", "description": "Nur Dokumente durchsuchen, deren Dateiname diesen Text enthält." },
+        "limit": { "name": "Anzahl", "description": "Höchstzahl der Treffer (1–15)." }
+      }
+    },
+    "read_doc": {
+      "name": "Seiten einer Anleitung lesen",
+      "description": "Liefert den Text von bis zu 5 Seiten einer PDF-Anleitung.",
+      "fields": {
+        "doc": { "name": "Dokument", "description": "Dateiname oder ein eindeutiger Teil davon." },
+        "page_from": { "name": "Von Seite", "description": "Erste Seite (PDF-Seitennummer, ab 1)." },
+        "page_to": { "name": "Bis Seite", "description": "Letzte Seite. Standard ist page_from; höchstens 5 Seiten pro Aufruf." }
       }
     }
   }

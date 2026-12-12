@@ -19,7 +19,16 @@
     "invalid_topic": { "message": "The topic name is empty or invalid." },
     "unknown_topic": { "message": "Topic {topic} does not exist." },
     "nothing_to_restore": { "message": "Topic {topic} has no previous version." },
-    "content_too_long": { "message": "Content is longer than {max} characters. Split it into several topics." }
+    "content_too_long": { "message": "Content is longer than {max} characters. Split it into several topics." },
+    "invalid_doc": { "message": "Document {doc} is not a valid file name. Use part of a name from home_memory.list_docs." },
+    "unknown_doc": { "message": "No document matches {doc}. Use home_memory.list_docs to see all documents." },
+    "ambiguous_doc": { "message": "{doc} matches several documents: {candidates}. Use a more specific name." },
+    "doc_unreadable": { "message": "Document {doc} cannot be read: {error}" },
+    "docs_folder_missing": { "message": "The folder /config/{folder} does not exist." },
+    "invalid_query": { "message": "The search query is empty." },
+    "invalid_page_range": { "message": "page_to must not be lower than page_from." },
+    "page_range_too_large": { "message": "At most {max} pages can be read at once." },
+    "page_out_of_range": { "message": "Page {page} does not exist, the document has {pages} pages." }
   },
   "services": {
     "set": {
@@ -52,6 +61,28 @@
       "description": "Swaps the current and the previous content of a topic.",
       "fields": {
         "topic": { "name": "Topic", "description": "Topic name." }
+      }
+    },
+    "list_docs": {
+      "name": "List manuals",
+      "description": "Lists the PDF manuals in /config/anleitungen with page count, size, last change and whether they contain text."
+    },
+    "search_docs": {
+      "name": "Search manuals",
+      "description": "Searches the text of the PDF manuals and returns matching pages with a text excerpt.",
+      "fields": {
+        "query": { "name": "Query", "description": "Words to search for. Case and umlauts (ä = ae) do not matter; pages with all words come first." },
+        "doc": { "name": "Document", "description": "Only search documents whose file name contains this text." },
+        "limit": { "name": "Limit", "description": "Maximum number of hits (1–15)." }
+      }
+    },
+    "read_doc": {
+      "name": "Read manual pages",
+      "description": "Returns the text of up to 5 pages of one PDF manual.",
+      "fields": {
+        "doc": { "name": "Document", "description": "File name or a unique part of it." },
+        "page_from": { "name": "From page", "description": "First page (PDF page number, starting at 1)." },
+        "page_to": { "name": "To page", "description": "Last page. Defaults to page_from; at most 5 pages per call." }
       }
     }
   }

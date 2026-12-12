@@ -20,6 +20,14 @@ This Home Assistant has a memory (integration *Home Memory*). Use it like this:
 - Never store passwords, tokens, account numbers or personal identification numbers.
 - Tell the owner in one line what you saved. If a write was wrong, use `home_memory.restore`.
 
+**Manuals**
+Device manuals are stored as PDFs. You cannot open them directly; use these actions (they return data):
+1. `home_memory.search_docs` with a few precise words, e.g. `query: "Fehlerspeicher löschen"`, optionally `doc: "Biblock"` to stay in one manual. Search in the language of the manual. Results are pages with a short excerpt; pages with all words come first.
+2. `home_memory.read_doc` with `doc` and `page_from`/`page_to` (at most 5 pages) to read the pages around a hit. `next_page` tells you where to continue.
+3. `home_memory.list_docs` shows all manuals. Manuals with `has_text: false` are scans and cannot be searched.
+- Quote the manual and page number when you answer from it, e.g. "(Biblock manual, p. 23)".
+- If the manual and the memory disagree, say so instead of picking one.
+
 **Filling an empty memory**
 Interview the owner one topic at a time. Good starting questions:
 - How is energy measured and billed? Which meters exist, which devices sit behind which meter?
