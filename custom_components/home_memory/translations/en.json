@@ -28,7 +28,8 @@
     "invalid_query": { "message": "The search query is empty." },
     "invalid_page_range": { "message": "page_to must not be lower than page_from." },
     "page_range_too_large": { "message": "At most {max} pages can be read at once." },
-    "page_out_of_range": { "message": "Page {page} does not exist, the document has {pages} pages." }
+    "page_out_of_range": { "message": "Page {page} does not exist, the document has {pages} pages." },
+    "doc_pending": { "message": "Document {doc} is still being read. Try again in a minute." }
   },
   "services": {
     "set": {

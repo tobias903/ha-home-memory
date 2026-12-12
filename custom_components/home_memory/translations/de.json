@@ -28,7 +28,8 @@
     "invalid_query": { "message": "Die Suchanfrage ist leer." },
     "invalid_page_range": { "message": "page_to darf nicht kleiner als page_from sein." },
     "page_range_too_large": { "message": "Es können höchstens {max} Seiten auf einmal gelesen werden." },
-    "page_out_of_range": { "message": "Seite {page} gibt es nicht, das Dokument hat {pages} Seiten." }
+    "page_out_of_range": { "message": "Seite {page} gibt es nicht, das Dokument hat {pages} Seiten." },
+    "doc_pending": { "message": "Das Dokument {doc} wird gerade noch eingelesen. Bitte in einer Minute erneut versuchen." }
   },
   "services": {
     "set": {

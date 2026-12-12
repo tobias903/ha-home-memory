@@ -10,6 +10,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import time
 from typing import Any
 import unicodedata
 
@@ -28,10 +29,17 @@ from .const import (
     DOCS_SNIPPET_CHARS,
     DOCS_STORAGE_KEY,
     DOCS_STORAGE_VERSION,
+    DOCS_WAIT_SECONDS,
     DOMAIN,
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+# pypdf warns about every odd font or form in a manual, hundreds of times per file.
+# Keep those out of the Home Assistant log unless the user configured the logger.
+_PYPDF_LOGGER = logging.getLogger("pypdf")
+if _PYPDF_LOGGER.level == logging.NOTSET:
+    _PYPDF_LOGGER.setLevel(logging.ERROR)
 
 _FOLD_MAP = {"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss", "æ": "ae", "œ": "oe", "ø": "o"}
 _CONTROL = re.compile(r"[\x00-\x08\x0e-\x1f\x7f]")
@@ -112,6 +120,7 @@ class Doc:
     mtime: float
     pages: list[str] = field(default_factory=list)
     error: str | None = None
+    ready: bool = False
 
     @property
     def has_text(self) -> bool:
@@ -219,6 +228,17 @@ def _json_len(value: Any) -> int:
     return len(json.dumps(value, ensure_ascii=False))
 
 
+def _fold_docs(
+    docs: list[Doc], folded_cache: dict[str, tuple[tuple[float, int], list[str]]]
+) -> None:
+    """Normalise the page text of documents for searching, unless already done."""
+    for doc in docs:
+        key = (doc.mtime, doc.size)
+        cached = folded_cache.get(doc.name)
+        if cached is None or cached[0] != key:
+            folded_cache[doc.name] = (key, [fold(p)[0] for p in doc.pages])
+
+
 def _search(
     docs: list[Doc],
     terms: list[str],
@@ -230,15 +250,11 @@ def _search(
     A term found in the file name counts for every page of that document, but a page
     needs at least one term in its own text to be a hit.
     """
+    _fold_docs(docs, folded_cache)
     hits = []
     for doc in docs:
-        key = (doc.mtime, doc.size)
-        cached = folded_cache.get(doc.name)
-        if cached is None or cached[0] != key:
-            cached = (key, [fold(p)[0] for p in doc.pages])
-            folded_cache[doc.name] = cached
         name_terms = {t for t in terms if t in doc.folded_name}
-        for number, text in enumerate(cached[1], start=1):
+        for number, text in enumerate(folded_cache[doc.name][1], start=1):
             counts = {t: text.count(t) for t in terms}
             in_text = {t for t, c in counts.items() if c}
             if not in_text:
@@ -276,6 +292,17 @@ def _search(
 # --- library ------------------------------------------------------------------
 
 
+def _add_pending(response: dict[str, Any], docs: list[Doc]) -> None:
+    """Name the documents that are still being read, so the caller can retry."""
+    pending = [d.name for d in docs if not d.ready]
+    if pending:
+        response["pending"] = pending[:20]
+        response["note"] = (
+            f"{len(pending)} document(s) are still being read in the background. "
+            "Call again in a minute for complete results."
+        )
+
+
 def _check_doc_arg(doc: str) -> None:
     parts = re.split(r"[\\/]", doc)
     if "\x00" in doc or doc.startswith(("/", "\\")) or ".." in parts:
@@ -301,7 +328,12 @@ def _match(docs: list[Doc], doc: str) -> list[Doc]:
 
 
 class DocLibrary:
-    """PDF manuals below /config/anleitungen with a text cache in .storage."""
+    """PDF manuals below /config/anleitungen with a text cache in .storage.
+
+    PDFs are read one at a time in the background. A call waits up to
+    DOCS_WAIT_SECONDS for documents that are not read yet and reports the rest as
+    pending, so a slow first read never blocks a caller (or its HTTP gateway).
+    """
 
     def __init__(self, hass: HomeAssistant) -> None:
         self.hass = hass
@@ -310,77 +342,145 @@ class DocLibrary:
         )
         self._cache: dict[str, dict[str, Any]] | None = None
         self._folded: dict[str, tuple[tuple[float, int], list[str]]] = {}
-        self._lock = asyncio.Lock()
+        self._load_lock = asyncio.Lock()
+        # One PDF at a time keeps the load low on small hosts.
+        self._extract_lock = asyncio.Lock()
+        self._tasks: dict[tuple[str, float, int], asyncio.Task[None]] = {}
 
     @property
     def root(self) -> Path:
         return Path(self.hass.config.path(DOCS_DIR))
 
-    async def _async_docs(
-        self, doc: str | None = None, *, single: bool = False, required: bool = True
-    ) -> list[Doc] | None:
-        """Scan the folder, select documents and load their text (cached).
+    async def _async_cache(self) -> dict[str, dict[str, Any]]:
+        async with self._load_lock:
+            if self._cache is None:
+                self._cache = ((await self._store.async_load()) or {}).get("files", {})
+        return self._cache
 
+    def _fresh(self, item: Doc) -> dict[str, Any] | None:
+        entry = (self._cache or {}).get(item.name)
+        if entry and entry["mtime"] == item.mtime and entry["size"] == item.size:
+            return entry
+        return None
+
+    def _ensure_read(self, item: Doc) -> asyncio.Task[None] | None:
+        """Start reading a document unless it is cached or already being read."""
+        if self._fresh(item):
+            return None
+        key = (item.name, item.mtime, item.size)
+        task = self._tasks.get(key)
+        if task is None:
+            task = self.hass.async_create_background_task(
+                self._async_read_file(item, key), f"{DOMAIN} read {item.name}"
+            )
+            self._tasks[key] = task
+        return task
+
+    async def _async_read_file(self, item: Doc, key: tuple[str, float, int]) -> None:
+        try:
+            async with self._extract_lock:
+                if self._fresh(item):
+                    return
+                extracted = await self.hass.async_add_executor_job(
+                    _extract, self.root, item.path
+                )
+                assert self._cache is not None
+                self._cache[item.name] = {"mtime": item.mtime, "size": item.size, **extracted}
+                self._store.async_delay_save(self._data_to_save, _SAVE_DELAY)
+                if extracted["error"]:
+                    _LOGGER.warning(
+                        "Home Memory: cannot read %s: %s", item.name, extracted["error"]
+                    )
+                    return
+                item.pages, item.error = extracted["pages"], None
+                await self.hass.async_add_executor_job(_fold_docs, [item], self._folded)
+        finally:
+            self._tasks.pop(key, None)
+
+    async def _async_docs(
+        self,
+        doc: str | None = None,
+        *,
+        single: bool = False,
+        required: bool = True,
+        wait: float | None = None,
+        read: bool = True,
+    ) -> list[Doc] | None:
+        """Scan the folder, select documents and attach their cached text.
+
+        With `read`, documents that are not cached are read, waiting at most `wait`
+        seconds; those not done by then come back with `ready` False.
         Returns None if the folder does not exist and `required` is False.
         """
         if doc is not None:
             _check_doc_arg(doc)
-        async with self._lock:
-            if self._cache is None:
-                self._cache = ((await self._store.async_load()) or {}).get("files", {})
-            root = self.root
-            docs = await self.hass.async_add_executor_job(_scan, root)
-            if docs is None:
-                if required:
-                    raise ServiceValidationError(
-                        translation_domain=DOMAIN,
-                        translation_key="docs_folder_missing",
-                        translation_placeholders={"folder": DOCS_DIR},
-                    )
-                return None
+        cache = await self._async_cache()
+        docs = await self.hass.async_add_executor_job(_scan, self.root)
+        if docs is None:
+            if required:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="docs_folder_missing",
+                    translation_placeholders={"folder": DOCS_DIR},
+                )
+            return None
 
-            changed = False
-            names = {d.name for d in docs}
-            for name in [n for n in self._cache if n not in names]:
-                del self._cache[name]
-                self._folded.pop(name, None)
-                changed = True
+        names = {d.name for d in docs}
+        removed = [n for n in cache if n not in names]
+        for name in removed:
+            del cache[name]
+            self._folded.pop(name, None)
+        if removed:
+            self._store.async_delay_save(self._data_to_save, _SAVE_DELAY)
 
-            if doc is not None:
-                docs = _match(docs, doc)
-                if not docs:
-                    raise ServiceValidationError(
-                        translation_domain=DOMAIN,
-                        translation_key="unknown_doc",
-                        translation_placeholders={"doc": doc},
-                    )
-                if single and len(docs) > 1:
-                    raise ServiceValidationError(
-                        translation_domain=DOMAIN,
-                        translation_key="ambiguous_doc",
-                        translation_placeholders={
-                            "doc": doc,
-                            "candidates": ", ".join(d.name for d in docs[:10]),
-                        },
-                    )
+        if doc is not None:
+            docs = _match(docs, doc)
+            if not docs:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="unknown_doc",
+                    translation_placeholders={"doc": doc},
+                )
+            if single and len(docs) > 1:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="ambiguous_doc",
+                    translation_placeholders={
+                        "doc": doc,
+                        "candidates": ", ".join(d.name for d in docs[:10]),
+                    },
+                )
 
-            for item in docs:
-                entry = self._cache.get(item.name)
-                if entry is None or entry["mtime"] != item.mtime or entry["size"] != item.size:
-                    extracted = await self.hass.async_add_executor_job(_extract, root, item.path)
-                    entry = {"mtime": item.mtime, "size": item.size, **extracted}
-                    self._cache[item.name] = entry
-                    changed = True
-                    if extracted["error"]:
-                        _LOGGER.warning(
-                            "Home Memory: cannot read %s: %s", item.name, extracted["error"]
-                        )
-                item.pages = entry["pages"]
-                item.error = entry["error"]
+        if read:
+            tasks = [task for item in docs if (task := self._ensure_read(item))]
+            wait = DOCS_WAIT_SECONDS if wait is None else wait
+            if tasks and wait > 0:
+                await asyncio.wait(tasks, timeout=wait)
+        for item in docs:
+            if entry := self._fresh(item):
+                item.pages, item.error, item.ready = entry["pages"], entry["error"], True
+        return docs
 
-            if changed:
-                self._store.async_delay_save(self._data_to_save, _SAVE_DELAY)
-            return docs
+    async def async_warm_up(self) -> None:
+        """Read every PDF that is not cached yet and prepare it for searching."""
+        started = time.monotonic()
+        docs = await self._async_docs(required=False, read=False)
+        if docs is None:
+            return
+        pending = [d for d in docs if not d.ready]
+        for item in pending:
+            # One after the other, so a caller's document is next in line.
+            if task := self._ensure_read(item):
+                await task
+        await self.hass.async_add_executor_job(
+            _fold_docs, [d for d in docs if d.ready and not d.error], self._folded
+        )
+        _LOGGER.info(
+            "Home Memory: %s manuals ready (%s read now) in %.1f s",
+            len(docs),
+            len(pending),
+            time.monotonic() - started,
+        )
 
     def _data_to_save(self) -> dict[str, Any]:
         return {"files": self._cache or {}}
@@ -393,25 +493,30 @@ class DocLibrary:
         for doc in docs:
             item: dict[str, Any] = {
                 "name": doc.name,
-                "pages": len(doc.pages),
                 "size": doc.size,
                 "modified": dt_util.utc_from_timestamp(doc.mtime).isoformat(),
-                "has_text": doc.has_text,
             }
-            if doc.error:
-                item["error"] = doc.error
+            if doc.ready:
+                item["pages"] = len(doc.pages)
+                item["has_text"] = doc.has_text
+                if doc.error:
+                    item["error"] = doc.error
+            else:
+                item["pending"] = True
             used += _json_len(item)
-            if used > DOCS_MAX_RESPONSE_CHARS - 200:
+            if used > DOCS_MAX_RESPONSE_CHARS - 300:
                 truncated = True
                 break
             items.append(item)
-        return {
+        response: dict[str, Any] = {
             "folder": DOCS_DIR,
             "folder_exists": True,
             "count": len(docs),
             "docs": items,
             "truncated": truncated,
         }
+        _add_pending(response, docs)
+        return response
 
     async def async_search(self, query: str, doc: str | None, limit: int) -> dict[str, Any]:
         terms = list(dict.fromkeys(fold_query(query).split()))
@@ -421,10 +526,11 @@ class DocLibrary:
             )
         docs = await self._async_docs(doc)
         assert docs is not None
-        searchable = [d for d in docs if not d.error and d.has_text]
+        ready = [d for d in docs if d.ready]
+        searchable = [d for d in ready if not d.error and d.has_text]
         skipped = [
             {"doc": d.name, "reason": d.error or "no_text"}
-            for d in docs
+            for d in ready
             if d.error or not d.has_text
         ]
         results, total, truncated = await self.hass.async_add_executor_job(
@@ -443,6 +549,7 @@ class DocLibrary:
             response["skipped"] = skipped[:20]
             if len(skipped) > 20:
                 response["skipped_more"] = len(skipped) - 20
+        _add_pending(response, docs)
         return response
 
     async def async_read(self, doc: str, page_from: int, page_to: int | None) -> dict[str, Any]:
@@ -460,6 +567,12 @@ class DocLibrary:
         docs = await self._async_docs(doc, single=True)
         assert docs is not None
         item = docs[0]
+        if not item.ready:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="doc_pending",
+                translation_placeholders={"doc": item.name},
+            )
         if item.error:
             raise ServiceValidationError(
                 translation_domain=DOMAIN,

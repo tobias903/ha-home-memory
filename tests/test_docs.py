@@ -1,22 +1,20 @@
 """Tests for the document search of Home Memory."""
 
-from datetime import timedelta
+import logging
 import os
 from pathlib import Path
+import threading
 from unittest.mock import patch
 
 from pypdf import PdfReader, PdfWriter
 import pytest
-from pytest_homeassistant_custom_component.common import (
-    MockConfigEntry,
-    async_fire_time_changed,
-)
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
 
+from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
-from homeassistant.util import dt as dt_util
 
 from custom_components.home_memory import docs as docs_module
 from custom_components.home_memory.const import DOCS_MAX_RESPONSE_CHARS, DOMAIN
@@ -285,11 +283,17 @@ async def test_broken_and_encrypted_pdfs(hass: HomeAssistant, library: Path) -> 
         await _call(hass, "read_doc", {"doc": "Verschluesselt", "page_from": 1})
 
 
+async def _flush_storage(hass: HomeAssistant) -> None:
+    """Finish background reading, then write pending storage as on shutdown."""
+    await hass.async_block_till_done(wait_background_tasks=True)
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
+    await hass.async_block_till_done()
+
+
 async def test_cache(hass: HomeAssistant, library: Path, hass_storage: dict) -> None:
     await _setup(hass, library)
     await _call(hass, "list_docs")
-    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=11))
-    await hass.async_block_till_done()
+    await _flush_storage(hass)
     files = hass_storage["home_memory_docs"]["data"]["files"]
     assert set(files) == {
         HEATER,
@@ -313,11 +317,105 @@ async def test_cache(hass: HomeAssistant, library: Path, hass_storage: dict) -> 
         assert extract.call_count == 1
         assert resp["results"][0]["doc"] == HEATER
 
-    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=30))
-    await hass.async_block_till_done()
+    await _flush_storage(hass)
     files = hass_storage["home_memory_docs"]["data"]["files"]
     assert "Defekt.pdf" not in files
     assert files[HEATER]["pages"] == ["Neuer Inhalt Kesseltemperatur"]
     # The text never reaches entity attributes.
     for state in hass.states.async_all():
         assert "Kesseltemperatur" not in str(state.attributes)
+
+
+async def test_warm_up_after_start(hass: HomeAssistant, library: Path) -> None:
+    """The text cache is built in the background once HA runs, before any call."""
+    with patch.object(docs_module, "_extract", wraps=docs_module._extract) as extract:
+        await _setup(hass, library)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert extract.call_count == 4
+        resp = await _call(hass, "list_docs")
+        assert "pending" not in resp
+        assert all("pages" in d for d in resp["docs"])
+        await _call(hass, "search_docs", {"query": "filter"})
+        assert extract.call_count == 4
+
+
+async def test_slow_reading_does_not_block(hass: HomeAssistant, library: Path) -> None:
+    """Calls answer after the wait time with what is ready and name the rest."""
+    pool = "pool/Poolpumpe Bedienungsanleitung.pdf"
+    release = threading.Event()
+    real_extract = docs_module._extract
+
+    def slow_extract(root, path):
+        if path.name == Path(pool).name:
+            release.wait(10)
+        return real_extract(root, path)
+
+    try:
+        with (
+            patch.object(docs_module, "_extract", slow_extract),
+            patch.object(docs_module, "DOCS_WAIT_SECONDS", 0.2),
+        ):
+            await _setup(hass, library)
+            resp = await _call(hass, "list_docs")
+            docs = {d["name"]: d for d in resp["docs"]}
+            assert docs[pool] == docs[pool] | {"pending": True}
+            assert "pages" not in docs[pool]
+            assert docs[HEATER]["pages"] == 4
+            assert resp["pending"] == [pool]
+            assert "still being read" in resp["note"]
+
+            resp = await _call(hass, "search_docs", {"query": "fehlerspeicher"})
+            assert resp["results"][0]["doc"] == HEATER
+            assert resp["pending"] == [pool]
+
+            with pytest.raises(ServiceValidationError, match="doc_pending|still being read"):
+                await _call(hass, "read_doc", {"doc": "Poolpumpe", "page_from": 1})
+
+            release.set()
+            await hass.async_block_till_done(wait_background_tasks=True)
+            resp = await _call(hass, "read_doc", {"doc": "Poolpumpe", "page_from": 1})
+            assert "Stoerung E1" in resp["content"][0]["text"]
+            assert "pending" not in await _call(hass, "list_docs")
+    finally:
+        release.set()
+
+
+async def test_caller_document_is_read_next(hass: HomeAssistant, library: Path) -> None:
+    """While the background reading is busy, a requested document jumps the queue."""
+    busy, release = threading.Event(), threading.Event()
+    order: list[str] = []
+    real_extract = docs_module._extract
+
+    def recording_extract(root, path):
+        if not busy.is_set():
+            busy.set()
+            release.wait(10)
+        order.append(path.name)
+        return real_extract(root, path)
+
+    try:
+        with (
+            patch.object(docs_module, "_extract", recording_extract),
+            patch.object(docs_module, "DOCS_WAIT_SECONDS", 0.2),
+        ):
+            await _setup(hass, library)
+            # Wait until the background reading is busy with its first file.
+            assert await hass.async_add_executor_job(busy.wait, 5)
+            with pytest.raises(ServiceValidationError):
+                await _call(hass, "read_doc", {"doc": "Poolpumpe", "page_from": 1})
+            release.set()
+            await hass.async_block_till_done(wait_background_tasks=True)
+    finally:
+        release.set()
+    # Background order is Defekt, Scan, Weishaupt, pool; the requested pool manual
+    # is read right after the file that was in progress.
+    assert order == [
+        "Defekt.pdf",
+        "Poolpumpe Bedienungsanleitung.pdf",
+        "Scan Gartentor.pdf",
+        HEATER,
+    ]
+
+
+def test_pypdf_warnings_are_quiet() -> None:
+    assert logging.getLogger("pypdf").getEffectiveLevel() >= logging.ERROR

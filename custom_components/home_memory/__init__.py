@@ -10,6 +10,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.typing import ConfigType
 
 from .const import (
@@ -120,6 +121,12 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
     # Document search works on files only and does not need the config entry's store.
     docs = DocLibrary(hass)
+
+    async def _warm_up(hass: HomeAssistant) -> None:
+        # Reading PDFs can take minutes; do it once HA runs, not in the first call.
+        hass.async_create_background_task(docs.async_warm_up(), f"{DOMAIN} docs warm-up")
+
+    async_at_started(hass, _warm_up)
 
     async def handle_list_docs(call: ServiceCall) -> ServiceResponse:
         return await docs.async_list()

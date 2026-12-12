@@ -44,5 +44,8 @@ DOCS_MAX_READ_PAGES = 5
 DOCS_SNIPPET_CHARS = 600
 # Upper bound for one action response, so it fits into an assistant's context.
 DOCS_MAX_RESPONSE_CHARS = 15000
+# A call waits this long for PDFs that are still being read, then answers with
+# what is ready. Keeps responses well below typical HTTP gateway timeouts.
+DOCS_WAIT_SECONDS = 20
 # Fewer visible characters than this in the whole PDF means: no text layer.
 DOCS_MIN_TEXT_CHARS = 20

@@ -44,6 +44,7 @@ These actions only return data (call them with response, e.g. from an MCP server
 - **Search:** case does not matter, umlauts and their spelled-out forms are equal (`Störung` = `Stoerung`, `ß` = `ss`), parts of words match (`speicher` finds `Fehlerspeicher`). Pages containing all words come first.
 - **Text only:** the text is extracted with `pypdf`. Scanned PDFs without a text layer are listed with `has_text: false` and skipped by the search; there is no OCR. Encrypted or broken PDFs are reported per file and never stop a search.
 - **Cache:** the extracted text is kept in `.storage/home_memory_docs`, keyed by path, modification time and size, so each file is read only once. It never goes into entity attributes or the recorder database. Changed files are read again, deleted ones are dropped.
+- **Background reading:** after Home Assistant has started, all PDFs that are not cached yet are read in the background, one at a time. A call waits at most 20 seconds for documents that are still being read; the response then lists them under `pending` (and `list_docs` marks them with `pending: true`), so a slow first read never runs into an HTTP gateway timeout. A document someone asks for is read next.
 - **Limits:** one response holds at most about 15,000 characters; when something is left out, the response says `truncated: true`.
 - **Safety:** only files inside `/config/anleitungen/` are read. Paths with `..`, absolute paths and symlinks pointing outside the folder are refused.
 
