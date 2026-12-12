@@ -67,3 +67,5 @@ See [docs/AI_GUIDE.md](docs/AI_GUIDE.md) for instructions you can give your assi
 pip install -r requirements_test.txt
 pytest
 ```
+
+Releases are created automatically: when `version` in `custom_components/home_memory/manifest.json` changes on `main`, the *Release* workflow tags that commit (e.g. `0.2.1`) and publishes a GitHub release with the commit messages as notes. HACS offers it as an update.
