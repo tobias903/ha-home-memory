@@ -98,6 +98,35 @@ def test_fold() -> None:
     assert "Fehler-\nspeicher löschen"[index[text.index("loeschen")]] == "l"
 
 
+def test_snippet_joins_hyphenated_words() -> None:
+    text = "Hohe Warmwasser-Solltemperaturen vermei-\nden. Montage-\nUnd Betrieb."
+    snippet = docs_module._snippet(text, ["vermeiden"])
+    assert snippet == "Hohe Warmwasser-Solltemperaturen vermeiden. Montage- Und Betrieb."
+
+
+async def test_index_pages_rank_last(hass: HomeAssistant, library: Path) -> None:
+    toc = [f"{n}.1 Kapitel {n} ........................ {n + 1}" for n in range(1, 6)]
+    make_pdf(
+        library / "anleitungen" / "Handbuch.pdf",
+        [
+            ["Inhaltsverzeichnis", *toc, "6.1 Filter reinigen .................. 3"],
+            ["Filter: Filter reinigen", "Filter alle 3 Monate reinigen."],
+            ["Filter reinigen", "Den Filter unter fliessendem Wasser ausspuelen."],
+        ],
+    )
+    await _setup(hass, library)
+    resp = await _call(hass, "search_docs", {"query": "filter reinigen", "doc": "Handbuch"})
+    assert [(r["page"], r.get("index_page", False)) for r in resp["results"]] == [
+        (2, False),
+        (3, False),
+        (1, True),
+    ]
+    # Pages with all terms still come first.
+    resp = await _call(hass, "search_docs", {"query": "filter ausspuelen", "doc": "Handbuch"})
+    assert resp["results"][0]["page"] == 3
+    assert resp["results"][0]["all_terms"] is True
+
+
 async def test_list_docs(hass: HomeAssistant, library: Path) -> None:
     await _setup(hass, library)
     resp = await _call(hass, "list_docs")

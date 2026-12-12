@@ -45,6 +45,12 @@ _FOLD_MAP = {"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss", "æ": "ae", "œ": "
 _CONTROL = re.compile(r"[\x00-\x08\x0e-\x1f\x7f]")
 _SPACES = re.compile(r"[ \t\f\v  -   　]+")
 _BLANK_LINES = re.compile(r"\n{3,}")
+# A word split by a hyphen at a line break: "vermei-\nden".
+_HYPHEN_BREAK = re.compile(r"-\n(\w)")
+# Dot leaders before a page number, as in tables of contents and indexes
+# ("Fehlerspeicher ........ 110"). Matched on folded text, where … became "...".
+_LEADER = re.compile(r"(?:\. ?){4,}\d")
+_INDEX_PAGE_LEADERS = 5
 _SAVE_DELAY = 10
 # Room kept free in a search response for query, counters and skipped documents.
 _SEARCH_RESERVE = 1500
@@ -220,8 +226,25 @@ def _snippet(text: str, terms: list[str], size: int = DOCS_SNIPPET_CHARS) -> str
         cut = max(text.rfind(" ", start, end), text.rfind("\n", start, end))
         if cut > end - 40:
             end = cut
-    snippet = " ".join(text[start:end].split())
+    snippet = " ".join(_join_hyphenated(text[start:end]).split())
     return f"{'… ' if start > 0 else ''}{snippet}{' …' if end < len(text) else ''}"
+
+
+def _join_hyphenated(text: str) -> str:
+    """Join words split at a line break, like `fold` does for searching."""
+    return _HYPHEN_BREAK.sub(
+        lambda m: m.group(1) if m.group(1).islower() else m.group(0), text
+    )
+
+
+def _is_index_page(folded: str) -> bool:
+    """Table of contents or index: many dot leaders followed by page numbers."""
+    count = 0
+    for _ in _LEADER.finditer(folded):
+        count += 1
+        if count >= _INDEX_PAGE_LEADERS:
+            return True
+    return False
 
 
 def _json_len(value: Any) -> int:
@@ -245,7 +268,8 @@ def _search(
     limit: int,
     folded_cache: dict[str, tuple[tuple[float, int], list[str]]],
 ) -> tuple[list[dict[str, Any]], int, bool]:
-    """Ranked hits: pages with all terms first, then more terms, then more occurrences.
+    """Ranked hits: pages with all terms first, then more terms, then content pages
+    before tables of contents and indexes, then more occurrences.
 
     A term found in the file name counts for every page of that document, but a page
     needs at least one term in its own text to be a hit.
@@ -260,19 +284,21 @@ def _search(
             if not in_text:
                 continue
             matched = in_text | name_terms
+            index_page = _is_index_page(text)
             rank = (
                 len(matched) == len(terms),
                 len(matched),
+                not index_page,
                 len(in_text),
                 sum(min(c, 50) for c in counts.values()),
             )
-            hits.append((rank, doc, number, in_text, matched))
+            hits.append((rank, doc, number, in_text, matched, index_page))
     hits.sort(key=lambda h: (tuple(-int(x) for x in h[0]), h[1].name, h[2]))
 
     results: list[dict[str, Any]] = []
     used, truncated = 0, False
-    for rank, doc, number, in_text, matched in hits[:limit]:
-        result = {
+    for rank, doc, number, in_text, matched, index_page in hits[:limit]:
+        result: dict[str, Any] = {
             "doc": doc.name,
             "page": number,
             "pages": len(doc.pages),
@@ -280,6 +306,9 @@ def _search(
             "matched_terms": [t for t in terms if t in matched],
             "snippet": _snippet(doc.pages[number - 1], [t for t in terms if t in in_text]),
         }
+        if index_page:
+            # Points to the page that has the content; useful to look it up.
+            result["index_page"] = True
         size = _json_len(result)
         if used + size > DOCS_MAX_RESPONSE_CHARS - _SEARCH_RESERVE:
             truncated = True

@@ -41,7 +41,7 @@ Put PDF manuals into `/config/anleitungen/` (subfolders are fine). Name each fil
 
 These actions only return data (call them with response, e.g. from an MCP server or *Developer tools → Actions*).
 
-- **Search:** case does not matter, umlauts and their spelled-out forms are equal (`Störung` = `Stoerung`, `ß` = `ss`), parts of words match (`speicher` finds `Fehlerspeicher`). Pages containing all words come first.
+- **Search:** case does not matter, umlauts and their spelled-out forms are equal (`Störung` = `Stoerung`, `ß` = `ss`), parts of words match (`speicher` finds `Fehlerspeicher`), and words split at a line break (`vermei-` / `den`) are found as one. Pages containing all words come first; tables of contents and indexes come after content pages and are marked with `index_page: true`.
 - **Text only:** the text is extracted with `pypdf`. Scanned PDFs without a text layer are listed with `has_text: false` and skipped by the search; there is no OCR. Encrypted or broken PDFs are reported per file and never stop a search.
 - **Cache:** the extracted text is kept in `.storage/home_memory_docs`, keyed by path, modification time and size, so each file is read only once. It never goes into entity attributes or the recorder database. Changed files are read again, deleted ones are dropped.
 - **Background reading:** after Home Assistant has started, all PDFs that are not cached yet are read in the background, one at a time. A call waits at most 20 seconds for documents that are still being read; the response then lists them under `pending` (and `list_docs` marks them with `pending: true`), so a slow first read never runs into an HTTP gateway timeout. A document someone asks for is read next.
