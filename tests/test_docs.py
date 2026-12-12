@@ -92,16 +92,37 @@ def test_fold() -> None:
     assert fold_query("Größe") == fold_query("GROESSE") == "groesse"
     assert fold_query("Störung") == fold_query("stoerung")
     assert fold_query("Café  ﬁlter") == "cafe filter"
-    text, index = fold("Fehler-\nspeicher löschen", with_map=True)
+    text, index = fold("Fehlerspeicher\n  löschen", with_map=True)
     assert text == "fehlerspeicher loeschen"
     assert len(index) == len(text)
-    assert "Fehler-\nspeicher löschen"[index[text.index("loeschen")]] == "l"
+    assert "Fehlerspeicher\n  löschen"[index[text.index("loeschen")]] == "l"
 
 
-def test_snippet_joins_hyphenated_words() -> None:
-    text = "Hohe Warmwasser-Solltemperaturen vermei-\nden. Montage-\nUnd Betrieb."
-    snippet = docs_module._snippet(text, ["vermeiden"])
-    assert snippet == "Hohe Warmwasser-Solltemperaturen vermeiden. Montage- Und Betrieb."
+@pytest.mark.parametrize(
+    ("raw", "clean"),
+    [
+        ("Warmwasser-Solltemperaturen vermei-\nden", "Warmwasser-Solltemperaturen vermeiden"),
+        # Some PDFs put a space before the hyphen.
+        ("an den Anla -\ngenbetreiber weiterzugeben", "an den Anlagenbetreiber weiterzugeben"),
+        ("Fachper -\nsonal", "Fachpersonal"),
+        # Soft hyphen at the line end, and inside a line.
+        ("Betriebsanlei\u00ad\ntung", "Betriebsanleitung"),
+        ("Trenn\u00adzeichen", "Trennzeichen"),
+        ("Wärme\u2010\npumpe", "Wärmepumpe"),
+        # Word ends that are also articles or prepositions.
+        ("wer-\nden", "werden"),
+        ("da -\nmit", "damit"),
+        ("Vaku -\num", "Vakuum"),
+        # Not a split word: function word, capital letter, digits, same line.
+        ("Einbau-\nund Betriebsanleitung", "Einbau-\nund Betriebsanleitung"),
+        ("technische Regeln -\nsind einzuhalten", "technische Regeln -\nsind einzuhalten"),
+        ("Montage-\nUnd", "Montage-\nUnd"),
+        ("10 -\n20 mbar", "10 -\n20 mbar"),
+        ("Einbau- und Betrieb", "Einbau- und Betrieb"),
+    ],
+)
+def test_clean_joins_split_words(raw: str, clean: str) -> None:
+    assert docs_module._clean(raw) == clean
 
 
 async def test_index_pages_rank_last(hass: HomeAssistant, library: Path) -> None:
@@ -448,3 +469,68 @@ async def test_caller_document_is_read_next(hass: HomeAssistant, library: Path) 
 
 def test_pypdf_warnings_are_quiet() -> None:
     assert logging.getLogger("pypdf").getEffectiveLevel() >= logging.ERROR
+
+
+async def test_split_words_in_pdf(hass: HomeAssistant, library: Path) -> None:
+    make_pdf(
+        library / "anleitungen" / "Ventil.pdf",
+        [
+            [
+                "Die Unterlagen sind an den Anla -",
+                "genbetreiber weiterzugeben. Nur durch Fachper -",
+                "sonal einbauen. Einbau-",
+                "und Betriebsanleitung beachten.",
+            ]
+        ],
+    )
+    await _setup(hass, library)
+    resp = await _call(hass, "search_docs", {"query": "anlagenbetreiber fachpersonal"})
+    assert resp["results"][0]["doc"] == "Ventil.pdf"
+    assert resp["results"][0]["all_terms"] is True
+    assert "Anlagenbetreiber weiterzugeben. Nur durch Fachpersonal" in resp["results"][0]["snippet"]
+    text = (await _call(hass, "read_doc", {"doc": "Ventil", "page_from": 1}))["content"][0]["text"]
+    assert "Anlagenbetreiber" in text
+    assert "Fachpersonal" in text
+    assert "Einbau-\nund Betriebsanleitung" in text
+
+
+async def test_cache_rebuilt_after_extraction_change(
+    hass: HomeAssistant, library: Path, hass_storage: dict
+) -> None:
+    """A cache written by an older extraction is dropped and rebuilt at start."""
+    path = library / "anleitungen" / HEATER
+    stat = path.stat()
+    hass_storage["home_memory_docs"] = {
+        "version": 1,
+        "minor_version": 1,
+        "key": "home_memory_docs",
+        "data": {
+            "files": {
+                HEATER: {
+                    "mtime": stat.st_mtime,
+                    "size": stat.st_size,
+                    "pages": ["Alter Text Anla -\ngenbetreiber"],
+                    "error": None,
+                }
+            }
+        },
+    }
+    with patch.object(docs_module, "_extract", wraps=docs_module._extract) as extract:
+        await _setup(hass, library)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert extract.call_count == 4
+    resp = await _call(hass, "read_doc", {"doc": "Innengeraet", "page_from": 1})
+    assert "Alter Text" not in resp["content"][0]["text"]
+    await _flush_storage(hass)
+    data = hass_storage["home_memory_docs"]["data"]
+    assert data["extract_version"] == docs_module.EXTRACT_VERSION
+    assert data["files"][HEATER]["pages"][0].startswith("Inhaltsverzeichnis")
+
+    # The current version is kept as it is.
+    with patch.object(docs_module, "_extract", wraps=docs_module._extract) as extract:
+        assert await hass.config_entries.async_reload(
+            hass.config_entries.async_entries(DOMAIN)[0].entry_id
+        )
+        await hass.async_block_till_done(wait_background_tasks=True)
+        await _call(hass, "list_docs")
+        assert extract.call_count == 0

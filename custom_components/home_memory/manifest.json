@@ -10,5 +10,5 @@
   "issue_tracker": "https://github.com/tobias903/ha-home-memory/issues",
   "requirements": ["pypdf>=4.0.0"],
   "single_config_entry": true,
-  "version": "0.2.2"
+  "version": "0.2.3"
 }

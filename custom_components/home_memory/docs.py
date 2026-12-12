@@ -45,8 +45,22 @@ _FOLD_MAP = {"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss", "æ": "ae", "œ": "
 _CONTROL = re.compile(r"[\x00-\x08\x0e-\x1f\x7f]")
 _SPACES = re.compile(r"[ \t\f\v  -   　]+")
 _BLANK_LINES = re.compile(r"\n{3,}")
-# A word split by a hyphen at a line break: "vermei-\nden".
-_HYPHEN_BREAK = re.compile(r"-\n(\w)")
+# A word split at a line break: "vermei-\nden", "Anla -\ngenbetreiber" (some PDFs put
+# a space before the hyphen) or with a soft hyphen (U+00AD). The left side must end
+# in a letter; group 1 is the optional space, group 2 the word that follows.
+_HYPHEN_BREAK = re.compile(r"(?<=[^\W\d_])( ?)[-\u00ad\u2010\u2011]\n(?=([^\W\d_]+))")
+# "Einbau-\nund Betriebsanleitung": a hyphen before a conjunction ends a shortened
+# compound, it does not split a word.
+_NO_JOIN = frozenset("und oder bzw sowie bis".split())
+# With a space before it, the hyphen may also be a dash ("Regeln -\nsind
+# einzuhalten"). Keep it before words that are hardly ever the end of a split word.
+# Articles and prepositions are not listed: they often are ("wer-den", "da-mit").
+_NO_JOIN_AFTER_DASH = _NO_JOIN | frozenset(
+    "sind ist wird werden wurde kann können muss müssen darf dürfen soll sollen "
+    "nicht auch nur es sie wir".split()
+)
+# Bump when the text extraction changes: the stored text cache is then rebuilt.
+EXTRACT_VERSION = 2
 # Dot leaders before a page number, as in tables of contents and indexes
 # ("Fehlerspeicher ........ 110"). Matched on folded text, where … became "...".
 _LEADER = re.compile(r"(?:\. ?){4,}\d")
@@ -76,18 +90,13 @@ def _fold_char(char: str) -> str:
 def fold(text: str, with_map: bool = False) -> tuple[str, list[int] | None]:
     """Normalise NFC text for matching: lower case, ä = ae, no accents, single spaces.
 
-    Words split by a hyphen at a line break are joined again. With `with_map`,
-    the second value maps every position of the result to its position in `text`.
+    With `with_map`, the second value maps every position of the result to its
+    position in `text`.
     """
     out: list[str] = []
     index: list[int] | None = [] if with_map else None
     last_space = True
-    i, n = 0, len(text)
-    while i < n:
-        c = text[i]
-        if c == "-" and i + 2 < n and text[i + 1] == "\n" and text[i + 2].islower():
-            i += 2
-            continue
+    for i, c in enumerate(text):
         for f in _fold_char(c):
             if f == " ":
                 if last_space:
@@ -98,7 +107,6 @@ def fold(text: str, with_map: bool = False) -> tuple[str, list[int] | None]:
             out.append(f)
             if index is not None:
                 index.append(i)
-        i += 1
     return "".join(out), index
 
 
@@ -106,12 +114,27 @@ def fold_query(text: str) -> str:
     return fold(unicodedata.normalize("NFC", text))[0].strip()
 
 
+def _join_split_words(text: str) -> str:
+    """Join words split at a line break; keep hyphens before words like "und"."""
+
+    def join(match: re.Match[str]) -> str:
+        space, word = match.group(1), match.group(2)
+        keep = _NO_JOIN_AFTER_DASH if space else _NO_JOIN
+        if word[0].islower() and word not in keep:
+            return ""
+        return match.group(0)
+
+    return _HYPHEN_BREAK.sub(join, text)
+
+
 def _clean(text: str) -> str:
-    """Tidy extracted page text: NFC, no soft hyphens, no runs of spaces or blank lines."""
-    text = unicodedata.normalize("NFC", text).replace("­", "")
+    """Tidy extracted page text: NFC, words split at line ends joined, no soft
+    hyphens, no runs of spaces or blank lines."""
+    text = unicodedata.normalize("NFC", text)
     text = _CONTROL.sub("", text.replace("\r\n", "\n").replace("\r", "\n"))
     text = _SPACES.sub(" ", text)
     text = "\n".join(line.strip() for line in text.split("\n"))
+    text = _join_split_words(text).replace("\u00ad", "")
     return _BLANK_LINES.sub("\n\n", text).strip()
 
 
@@ -226,15 +249,8 @@ def _snippet(text: str, terms: list[str], size: int = DOCS_SNIPPET_CHARS) -> str
         cut = max(text.rfind(" ", start, end), text.rfind("\n", start, end))
         if cut > end - 40:
             end = cut
-    snippet = " ".join(_join_hyphenated(text[start:end]).split())
+    snippet = " ".join(text[start:end].split())
     return f"{'… ' if start > 0 else ''}{snippet}{' …' if end < len(text) else ''}"
-
-
-def _join_hyphenated(text: str) -> str:
-    """Join words split at a line break, like `fold` does for searching."""
-    return _HYPHEN_BREAK.sub(
-        lambda m: m.group(1) if m.group(1).islower() else m.group(0), text
-    )
 
 
 def _is_index_page(folded: str) -> bool:
@@ -383,7 +399,15 @@ class DocLibrary:
     async def _async_cache(self) -> dict[str, dict[str, Any]]:
         async with self._load_lock:
             if self._cache is None:
-                self._cache = ((await self._store.async_load()) or {}).get("files", {})
+                data = (await self._store.async_load()) or {}
+                if data.get("extract_version", 1) == EXTRACT_VERSION:
+                    self._cache = data.get("files", {})
+                else:
+                    # Text was extracted differently before: read everything again.
+                    if data.get("files"):
+                        _LOGGER.info("Home Memory: text extraction changed, rebuilding cache")
+                    self._cache = {}
+                    self._store.async_delay_save(self._data_to_save, _SAVE_DELAY)
         return self._cache
 
     def _fresh(self, item: Doc) -> dict[str, Any] | None:
@@ -512,7 +536,7 @@ class DocLibrary:
         )
 
     def _data_to_save(self) -> dict[str, Any]:
-        return {"files": self._cache or {}}
+        return {"extract_version": EXTRACT_VERSION, "files": self._cache or {}}
 
     async def async_list(self) -> dict[str, Any]:
         docs = await self._async_docs(required=False)
